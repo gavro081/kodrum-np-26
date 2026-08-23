@@ -1,9 +1,10 @@
-package day3;
-
-// package jan2026;
+package bonus;
 
 import java.util.*;
-import java.util.concurrent.*;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 
@@ -107,16 +108,26 @@ class Order {
 }
 
 class OrderingSystem{
-    Map<String, Product> products = new ConcurrentHashMap<>();
-    Map<String, Basket> baskets = new ConcurrentHashMap<>();
-    Map<String, List<Order>> ordersByUser = new ConcurrentHashMap<>();
+    Map<String, Product> products;
+    Map<String, Basket> baskets;
+    Map<String, List<Order>> ordersByUser;
+
+    public OrderingSystem() {
+        this.products = new ConcurrentHashMap<>();
+        this.baskets = new ConcurrentHashMap<>();
+        this.ordersByUser = new ConcurrentHashMap<>();
+    }
 
     void addProduct(String id, String name, int price, int available){
-        products.put(id, new Product(id, name, price, available));
+        Product product = new Product(id, name, price, available);
+        products.put(id, product);
     }
+
     void openBasket(String basketId, String userId){
-        baskets.put(basketId, new Basket(basketId, userId));
+        Basket basket = new Basket(basketId, userId);
+        baskets.put(basketId, basket);
     }
+
     boolean addToBasket(String basketId, String productId, int quantity){
         Basket basket = baskets.get(basketId);
         Product product = products.get(productId);
@@ -125,14 +136,21 @@ class OrderingSystem{
             if (product.available < quantity) return false;
             product.available -= quantity;
         }
-        synchronized (basket) {
-            Item existing = basket.items.get(productId);
-            if (existing != null) {
-                existing.quantity += quantity;
-            } else {
-                basket.addItem(new Item(productId, product.name, quantity, product.price));
-            }
+        // a -= b
+        // a = a - b
+
+        // step 1: read product.available
+        // step 2: product.available - quantity;
+        // step 3: product.available = product.available - quantity
+
+        Item item = basket.items.get(productId);
+        if (item != null) {
+            item.quantity += quantity;
+        } else {
+            Item newItem = new Item(productId, product.name, quantity, product.price);
+            basket.addItem(newItem);
         }
+
 
         return true;
     }
@@ -140,91 +158,88 @@ class OrderingSystem{
     void cancelBasket(String basketId){
         Basket basket = baskets.get(basketId);
 
-        synchronized (basket) {
-            for (Item item : basket.items.values()) {
-                Product product = products.get(item.id);
-                synchronized (product) {
-                    product.available += item.quantity;
-                }
+        for (Item item : basket.items.values()){
+            Product product = products.get(item.id);
+            synchronized (product) {
+                product.available += item.quantity;
             }
-            basket.status = BasketStatus.CANCELED;
         }
+
+        basket.status = BasketStatus.CANCELED;
     }
-    void orderBasket(String basketId) {
+
+    void orderBasket(String basketId){
         Basket basket = baskets.get(basketId);
-        if (basket == null) return;
 
-        synchronized (basket) {
-
-            for (Item item : basket.items.values()) {
-                Product product = products.get(item.id);
-                if (product != null) {
-                    synchronized (product) {
-                        product.sold += item.quantity;
-                    }
-                }
+        for (Item item : basket.items.values()){
+            Product product = products.get(item.id);
+            synchronized (product) {
+                product.sold += item.quantity;
             }
-            baskets.get(basketId).status = BasketStatus.ORDERED;
-            Order order = new Order(basket);
-            ordersByUser.computeIfAbsent(basket.userId, k -> new CopyOnWriteArrayList<>()).add(order);
         }
+
+        basket.status = BasketStatus.ORDERED;
+        Order order = new Order(basket);
+        List<Order> orders = ordersByUser.getOrDefault(basket.userId, new ArrayList<>());
+        orders.add(order);
+        ordersByUser.put(basket.userId, orders);
     }
 
     Map<String, Integer> totalSpentByUser(){
-        Map<String, Integer> result = new LinkedHashMap<>();
-        for (Map.Entry<String, List<Order>> entry : ordersByUser.entrySet()) {
-            int total = 0;
-            for (Order order : entry.getValue()) {
-                total += order.totalPrice();
-            }
-            result.put(entry.getKey(), total);
+        Map<String, Integer> answer = new HashMap<>();
+        for (String userId : ordersByUser.keySet()){
+            List<Order> orders = ordersByUser.get(userId);
+            int sum = orders.stream().mapToInt(o -> o.totalPrice()).sum();
+            answer.put(userId, sum);
         }
-        return result;
+        return answer;
     }
 
-    void printOrdersOfUser(String userId) {
-        List<Order> orders = ordersByUser.getOrDefault(userId, Collections.emptyList());
+    void printOrdersOfUser(String userId){
+        List<Order> orders = ordersByUser.getOrDefault(userId, new ArrayList<>());
         orders.stream()
-                .sorted(Comparator.comparingInt((Order o) -> o.totalPrice() ).reversed())
+                .sorted(Comparator.comparing((Order o) -> o.totalPrice()).reversed())
                 .forEach(System.out::println);
-
     }
-    void basketStatsPerUsers() {
+
+    void basketStatsPerUsers(){
         Map<String, Integer> active = new HashMap<>();
         Map<String, Integer> canceled = new HashMap<>();
         Map<String, Integer> ordered = new HashMap<>();
 
-        var l = baskets.values().stream().map(b -> b.userId).distinct().collect(Collectors.toList());
-        for (String id : l){
-            active.put(id,0);
-            canceled.put(id,0);
-            ordered.put(id,0);
-        }
+        Set<String> userIds = baskets.values().stream()
+                .map(b -> b.userId).collect(Collectors.toSet());
+
+//        baskets.values().stream()
+//                .map(b -> b.userId).distinct().collect(Collectors.toList())
 
         for (Basket basket : baskets.values()){
-            if (basket.status.equals(BasketStatus.ACTIVE)) {
-                Integer activeUser = active.get(basket.userId);
-                active.put(basket.userId, activeUser + 1);
-            } else if (basket.status.equals(BasketStatus.CANCELED)) {
-                Integer activeUser = canceled.get(basket.userId);
-                canceled.put(basket.userId, activeUser + 1);
-            } else if (basket.status.equals(BasketStatus.ORDERED)) {
-                Integer activeUser = ordered.get(basket.userId);
-                ordered.put(basket.userId, activeUser + 1);
+            if (basket.status.equals(BasketStatus.ACTIVE)){
+                int userCount = active.getOrDefault(basket.userId, 0);
+                active.put(basket.userId, userCount + 1);
+            }
+            else if (basket.status.equals(BasketStatus.CANCELED)){
+                int userCount = canceled.getOrDefault(basket.userId, 0);
+                canceled.put(basket.userId, userCount + 1);
+            }
+            else if (basket.status.equals(BasketStatus.ORDERED)){
+                int userCount = ordered.getOrDefault(basket.userId, 0);
+                ordered.put(basket.userId, userCount + 1);
             }
         }
 
-        for (String key : active.keySet()){
-            System.out.println("User: " + key);
-            System.out.println("  ACTIVE: " + active.get(key));
-            System.out.println("  ORDERED: " + ordered.get(key));
-            System.out.println("  CANCELED: " + canceled.get(key));
+        for (String userId : userIds){
+            System.out.println("User: " + userId );
+            System.out.println("  ACTIVE: " + active.getOrDefault(userId, 0));
+            System.out.println("  ORDERED: " + ordered.getOrDefault(userId, 0));
+            System.out.println("  CANCELED: " + canceled.getOrDefault(userId, 0));
         }
     }
 
     Product getProduct(String productId){
         return products.get(productId);
     }
+
 }
 
 /* ===================== TEST ===================== */
@@ -397,8 +412,6 @@ public class OrderingSystemTest {
                 }
 
 
-
-
                 case "END":
                     return;
 
@@ -409,5 +422,4 @@ public class OrderingSystemTest {
         }
     }
 }
-
 
